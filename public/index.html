@@ -444,7 +444,10 @@
   <section class="card">
     <div class="card-hd">
       <h2 class="card-title font-title">📤 카톡 복붙 빌지</h2>
-      <button class="chip-btn" id="btnCopyTop">복사</button>
+      <div style="display:flex;gap:6px;">
+        <button class="chip-btn" id="btnShareLink">🔗 링크 공유</button>
+        <button class="chip-btn" id="btnCopyTop">복사</button>
+      </div>
     </div>
     <pre class="receipt-pre font-mono" id="copyPreview"></pre>
   </section>
@@ -918,6 +921,109 @@
   $('btnCopyTop').onclick = copyReceipt;
   $('btnCopyBar').onclick = copyReceipt;
 
+  // --- 딥링크(?bill=...) 인코딩/디코딩 & 공유 ---
+  function encodeBillPayload() {
+    const compact = {
+      n: (meetingName || '').trim().slice(0, 24),
+      m: members.slice(0, 30),
+      e: expenses.slice(0, 30).map(x => [
+        String(x.title || '').slice(0, 24),
+        Number(x.amount) || 0,
+        members.indexOf(x.payer),
+        (x.split || []).map(nm => members.indexOf(nm)).filter(i => i >= 0)
+      ]),
+      r: roundUnit,
+      a: (account || '').trim().slice(0, 48)
+    };
+    const json = JSON.stringify(compact);
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodeBillPayload(encoded) {
+    try {
+      const b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64 + '==='.slice((b64.length + 3) % 4);
+      const bin = atob(pad);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      if (!parsed || !Array.isArray(parsed.m) || !Array.isArray(parsed.e)) return null;
+      const ms = parsed.m.filter(x => typeof x === 'string' && x.trim()).slice(0, 30);
+      const exps = parsed.e
+        .filter(a => Array.isArray(a) && a.length >= 4 && Number(a[1]) > 0)
+        .map(a => ({
+          title: String(a[0] || '항목').slice(0, 24),
+          amount: Math.round(Number(a[1]) || 0),
+          payer: ms[a[2]] || ms[0] || '',
+          split: (Array.isArray(a[3]) ? a[3].map(i => ms[i]).filter(Boolean) : [...ms])
+        }))
+        .filter(x => x.payer && x.split.length > 0);
+      return {
+        meetingName: String(parsed.n || '').slice(0, 24),
+        members: ms,
+        expenses: exps,
+        roundUnit: [1, 10, 100, 1000].includes(Number(parsed.r)) ? Number(parsed.r) : 100,
+        account: String(parsed.a || '').slice(0, 48)
+      };
+    } catch { return null; }
+  }
+
+  function restoreFromDeepLink() {
+    let rawBill = '';
+    try {
+      const qs = new URLSearchParams(window.location.search || '');
+      rawBill = qs.get('bill') || '';
+      if (!rawBill && window.location.hash && window.location.hash.includes('bill=')) {
+        const hs = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        rawBill = hs.get('bill') || '';
+      }
+    } catch {}
+    if (!rawBill) return false;
+    const restored = decodeBillPayload(rawBill);
+    if (!restored || !restored.members.length) return false;
+    meetingName = restored.meetingName;
+    members = restored.members;
+    expenses = restored.expenses;
+    roundUnit = restored.roundUnit;
+    account = restored.account;
+    paidTx = {};
+    selectedSplit = new Set(members);
+    save();
+    setTimeout(() => showToast(`공유받은 '${meetingName || '모임'}' 빌지를 열었어요!`), 200);
+    return true;
+  }
+
+  async function shareBillLink() {
+    if (!members.length || !expenses.length) { showToast('참석자와 주문 내역을 먼저 넣어 주세요!'); return; }
+    const token = encodeBillPayload();
+    const deepPath = `intoss://piggydutch?bill=${encodeURIComponent(token)}`;
+    const header = meetingName.trim() ? `[돼지네 N빵빌지 · ${meetingName.trim()}]` : '[돼지네 N빵빌지]';
+    const total = expenses.reduce((s, x) => s + x.amount, 0);
+    const msg = `${header}\n총 ${won(total)} (${members.length}명) · 빌지 바로 보기\n${deepPath}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: header, text: msg });
+        return;
+      }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    const ta = document.createElement('textarea');
+    ta.value = msg;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    document.body.removeChild(ta);
+    showToast(ok ? '빌지 링크와 요약을 복사했어요!' : '공유 링크를 만들었어요!');
+  }
+
+  $('btnShareLink').onclick = shareBillLink;
+
+  restoreFromDeepLink();
   render();
 })();
 </script>
